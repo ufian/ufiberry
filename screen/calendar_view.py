@@ -1,4 +1,9 @@
-"""Квадрат с календарём родительского плана (pplan): запрос данных по HTTP и милое рисование недель."""
+"""Квадрат с календарём родительского плана (pplan): запрос данных по HTTP и рисование недель.
+
+Стиль тёмной темы по образцу Google Calendar и Material Design: почти чёрный фон с лёгким синим оттенком,
+приглушённые пастельные акценты (тон 200), числа без рамок, точки событий под числом, сегодня в белом кружке,
+тонкие линии между неделями и приподнятая карточка с повесткой внизу.
+"""
 import datetime
 import functools
 import glob
@@ -16,7 +21,7 @@ TOKEN_FILE = os.environ.get("CALENDAR_TOKEN_FILE", "/run/secrets/calendar_token"
 REFRESH = int(os.environ.get("CALENDAR_REFRESH", "300"))  # план меняется редко
 RETRY = 60
 ROWS = int(os.environ.get("CALENDAR_ROWS", "4"))  # недель в сетке; ниже остаётся место для выезда и событий
-# Цветом выделены только дни этого родителя (ID в pplan), остальные клетки нейтральные и без подписей.
+# Цветом выделены только дни этого родителя (ID в pplan), остальные дни без заливки и без подписей.
 PARENT = os.environ.get("CALENDAR_PARENT", "misha")
 # В будни, когда вечером дети с PARENT, считаем время до выезда за ними.
 PICKUP = os.environ.get("PICKUP_TIME", "17:10")
@@ -25,12 +30,13 @@ MONTHS = ("январь", "февраль", "март", "апрель", "май"
 SHORT = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
-# Ягодно-сливовый фон, цвета родителей разбавлены белым до пастельных, текст тёмно-сливовый.
-BACKGROUND, EMPTY, PLUM = (34, 24, 52), (62, 48, 86), (74, 46, 102)
-WEEK_TEXT, WEEKDAY, WEEKEND, TODAY = (150, 132, 182), (196, 182, 232), (255, 160, 196), (255, 255, 255)
-RADIUS = 14
+BACKGROUND, SURFACE, HAIRLINE = (18, 19, 24), (31, 33, 42), (42, 44, 56)
+TEXT, MUTED, MUTED_PAST, WEEK_TEXT = (232, 234, 244), (168, 173, 190), (98, 102, 118), (122, 127, 146)
+WEEKDAY, WEEKEND, TODAY, INK = (150, 155, 172), (242, 139, 130), (255, 255, 255), (10, 36, 52)
+PAST_INK = (190, 205, 228)
+CALM, CALM_INK, WARN, WARN_INK, ALERT = (52, 56, 76), (203, 213, 255), (250, 204, 92), (60, 40, 10), (211, 47, 47)
+RADIUS = 16
 
-MUTED, MUTED_PAST, PAST_INK = (150, 132, 182), (104, 90, 134), (190, 205, 228)
 feed = {"data": None, "at": None, "error": None}
 lock = threading.Lock()
 
@@ -106,6 +112,7 @@ def upcoming(data, today):
     return result
 
 
+
 @functools.lru_cache(maxsize=None)
 def font(size, weight=800):
     """Круглый Nunito нужной жирности; без него обычный DejaVu."""
@@ -123,12 +130,12 @@ def hex_color(text):
     return tuple(int(text[i:i + 2], 16) for i in (1, 3, 5))
 
 
-def soft(color, share=0.4):
-    """Пастельный вариант цвета родителя: разбавлен белым."""
+def soft(color, share=0.5):
+    """Акцент в тоне 200: цвет родителя разбавлен белым, чтобы не «вибрировать» на тёмном фоне."""
     return tuple(round(c + (255 - c) * share) for c in color)
 
 
-def fade(color, share=0.5):
+def fade(color, share=0.45):
     """Прошедшие дни приглушены: цвет смешивается с фоном."""
     return tuple(round(c * share + b * (1 - share)) for c, b in zip(color, BACKGROUND))
 
@@ -143,17 +150,18 @@ def draw(size, data):
     today = datetime.date.fromisoformat(data["today"])
     mine = soft(hex_color(data["parent_colors"][PARENT])) if PARENT in data["parent_colors"] else (196, 182, 232)
     children = list(data["children"])
-    margin, week_col, title_h, head_h = 4, 26, 32, 20
+    margin, week_col, title_h, head_h = 4, 26, 36, 20
     cell_w = (size - 2 * margin - week_col) // 7
-    pitch = 66
-    rows = min(ROWS, len(data["days"]) // 7)
+    width, pitch = cell_w - 3, 62
     cell_h = pitch - 4
-    width = cell_w - 3
+    rows = min(ROWS, len(data["days"]) // 7)
     left, grid_top = margin + week_col, margin + title_h + head_h
 
-    # Заголовок: только месяц, без подписей родителей.
-    d.text((margin + 4, margin + title_h / 2), f"{MONTHS[today.month - 1].capitalize()} {today.year}",
-           font=font(24), fill=(255, 255, 255), anchor="lm")
+    # Заголовок: месяц крупно, год приглушённо.
+    month = MONTHS[today.month - 1].capitalize()
+    d.text((margin + 4, margin + title_h / 2), month, font=font(28), fill=TEXT, anchor="lm")
+    d.text((margin + 12 + d.textlength(month, font=font(28)), margin + title_h / 2 + 3), str(today.year),
+           font=font(22, 700), fill=WEEK_TEXT, anchor="lm")
     for column, name in enumerate(WEEKDAYS):
         d.text((left + column * cell_w + width / 2, margin + title_h + head_h / 2), name, font=font(14),
                fill=WEEKDAY if column < 5 else WEEKEND, anchor="mm")
@@ -165,74 +173,72 @@ def draw(size, data):
         if column == 0:
             d.text((margin + week_col / 2 - 2, y0 + cell_h / 2), str(day.isocalendar()[1]), font=font(12, 700),
                    fill=WEEK_TEXT, anchor="mm")
+            d.line((margin, y0 + cell_h + 2, left + 7 * cell_w - 4, y0 + cell_h + 2), fill=HAIRLINE, width=1)
         past = day < today
-
-        def color(parent):
-            if parent != PARENT:
-                return EMPTY
-            return fade(mine) if past else mine
-
         pairs = [(day_data["before"][c], day_data["after"][c]) for c in children]
         together = len(set(pairs)) == 1
-        # Клетка собирается в отдельной картинке, чтобы скруглить углы и добавить «конфетную» тень снизу.
-        patch = Image.new("RGB", (width, cell_h))
-        pd = ImageDraw.Draw(patch)
-        band = (cell_h + 1) // len(children)
-        for i, (before, after) in enumerate(pairs if not together else pairs[:1]):
-            top, bottom = (0, cell_h - 1) if together else (i * band, min(cell_h - 1, (i + 1) * band - 1))
-            pd.rectangle((0, top, width // 2 - 1, bottom), fill=color(before))
-            pd.rectangle((width // 2, top, width - 1, bottom), fill=color(after))
-        shade = patch.crop((0, cell_h - 3, width, cell_h)).point(lambda v: int(v * 0.8))
-        patch.paste(shade, (0, cell_h - 3))
-        mask = Image.new("L", (width, cell_h), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, cell_h - 1), radius=RADIUS, fill=255)
-        img.paste(patch, (x0, y0), mask)
-
-        bounds = (x0, y0, x0 + width - 1, y0 + cell_h - 1)
-        # Число крупно и по центру; на тёмных нейтральных клетках оно приглушено.
-        center = (x0 + width / 2, y0 + cell_h / 2)
         owners = {parent for pair in pairs for parent in pair}
-        mixed = PARENT in owners and len(owners) > 1  # в клетке и цветная, и нейтральная часть
-        ink = (PAST_INK if past else PLUM) if PARENT in owners else MUTED_PAST if past else MUTED
+
+        # Заливка только там, где ребёнок с PARENT: половины клетки показывают передачу, полосы разных детей.
+        mask = Image.new("L", (width, cell_h), 0)
+        md = ImageDraw.Draw(mask)
+        band = (cell_h + 1) // len(children)
+        for i, (before, after) in enumerate(pairs[:1] if together else pairs):
+            top, bottom = (0, cell_h - 1) if together else (i * band, min(cell_h - 1, (i + 1) * band - 1))
+            if before == PARENT:
+                md.rectangle((0, top, width // 2 - 1, bottom), fill=255)
+            if after == PARENT:
+                md.rectangle((width // 2, top, width - 1, bottom), fill=255)
+        rounded = Image.new("L", (width, cell_h), 0)
+        ImageDraw.Draw(rounded).rounded_rectangle((0, 0, width - 1, cell_h - 1), radius=RADIUS, fill=255)
+        mask = Image.composite(mask, Image.new("L", mask.size, 0), rounded)
+        img.paste(fade(mine) if past else mine, (x0, y0), mask)
+
+        center = (x0 + width / 2, y0 + cell_h / 2 - 2)
+        mixed = PARENT in owners and len(owners) > 1  # и залитая, и пустая часть: число должно читаться на обеих
+        ink = (PAST_INK if past else INK) if PARENT in owners else MUTED_PAST if past else MUTED
         if day == today:
-            d.ellipse((center[0] - 23, center[1] - 23, center[0] + 23, center[1] + 23), fill=TODAY)
-            ink, mixed = PLUM, False
-        # Белое число с тёмной каймой читается и на цветной, и на тёмной половине.
-        d.text(center, str(day.day), font=font(30), fill=TODAY if mixed else ink, anchor="mm",
-               stroke_width=3 if mixed else 0, stroke_fill=PLUM)
+            d.ellipse((center[0] - 22, center[1] - 22, center[0] + 22, center[1] + 22), fill=TODAY)
+            ink, mixed = INK, False
+        d.text(center, str(day.day), font=font(28, 700), fill=TODAY if mixed else ink, anchor="mm",
+               stroke_width=3 if mixed else 0, stroke_fill=INK)
         if day.day == 1:
-            d.text((center[0], y0 + cell_h - 4), SHORT[day.month - 1], font=font(11, 700), fill=ink, anchor="ms")
-        if day_data["events"]:
-            d.rounded_rectangle(bounds, radius=RADIUS, outline=hex_color(day_data["events"][0]), width=2)
-        if day == today:
-            d.rounded_rectangle(bounds, radius=RADIUS, outline=TODAY, width=3)
-    
-    # Подвал: плашка выезда за детьми (по будням) и ближайшие события.
+            d.text((x0 + 6, y0 + 3), SHORT[day.month - 1], font=font(11, 700), fill=ink, anchor="la")
+        # События: цветные точки под числом.
+        colors = day_data["events"][:3]
+        for i, color in enumerate(colors):
+            cx = x0 + width / 2 + (i - (len(colors) - 1) / 2) * 11
+            d.ellipse((cx - 4, y0 + cell_h - 13, cx + 4, y0 + cell_h - 5), fill=hex_color(color), outline=BACKGROUND)
+
+    # Повестка: приподнятая карточка с плашкой выезда за детьми (по будням) и ближайшими событиями.
     moment = now()
-    y = grid_top + rows * pitch + 2
     left_s = pickup_left(data, moment)
-    if left_s:
-        # Чем ближе выезд, тем тревожнее цвет плашки.
-        fill, ink = ((215, 35, 35), TODAY) if left_s <= 20 * 60 else ((255, 200, 90), (60, 40, 20)) if left_s <= 60 * 60 else ((236, 228, 250), PLUM)
-        remaining = f"{left_s // 3600} ч {left_s % 3600 // 60:02d} мин" if left_s >= 3600 else "%02d:%02d" % divmod(left_s, 60)
-        text = f"В {PICKUP} за детьми · {remaining}"
-        d.rounded_rectangle((margin, y, size - margin, y + 38), radius=14, fill=fill)
-        chosen = font(22)
-        while d.textlength(text, font=chosen) > size - 2 * margin - 20 and chosen.size > 12:
-            chosen = font(chosen.size - 1)
-        d.text((size / 2, y + 19), text, font=chosen, fill=ink, anchor="mm")
-        y += 44
     events = upcoming(data, moment.date())
-    line = 30
-    capacity = max(0, (size - margin - y) // line)
-    shown = events[:capacity] if len(events) <= capacity else events[:max(0, capacity - 1)]
-    for event in shown:
-        label = f"{event['when']} · {event['title']}"
-        while d.textlength(label, font=font(22)) > size - 2 * margin - 34 and len(label) > 8:
-            label = label[:-2].rstrip() + "…"
-        d.ellipse((margin + 5, y + line / 2 - 7, margin + 19, y + line / 2 + 7), fill=event["color"])
-        d.text((margin + 28, y + line / 2), label, font=font(22), fill=(232, 224, 250), anchor="lm")
-        y += line
-    if len(shown) < len(events):
-        d.text((margin + 28, y + line / 2), f"и ещё {len(events) - len(shown)}", font=font(20, 700), fill=WEEK_TEXT, anchor="lm")
+    if left_s or events:
+        pad, line = 8, 28
+        top = grid_top + rows * pitch + 2
+        d.rounded_rectangle((margin, top, size - margin - 1, size - margin - 1), radius=RADIUS, fill=SURFACE)
+        y = top + pad
+        if left_s:
+            # Чем ближе выезд, тем тревожнее цвет плашки.
+            fill, ink = (ALERT, TODAY) if left_s <= 20 * 60 else (WARN, WARN_INK) if left_s <= 60 * 60 else (CALM, CALM_INK)
+            remaining = f"{left_s // 3600} ч {left_s % 3600 // 60:02d} мин" if left_s >= 3600 else "%02d:%02d" % divmod(left_s, 60)
+            text = f"В {PICKUP} за детьми · {remaining}"
+            d.rounded_rectangle((margin + pad, y, size - margin - pad - 1, y + 36), radius=12, fill=fill)
+            chosen = font(22)
+            while d.textlength(text, font=chosen) > size - 2 * (margin + pad) - 20 and chosen.size > 12:
+                chosen = font(chosen.size - 1)
+            d.text((size / 2, y + 18), text, font=chosen, fill=ink, anchor="mm")
+            y += 44
+        capacity = max(0, (size - margin - pad - y) // line)
+        shown = events[:capacity] if len(events) <= capacity else events[:max(0, capacity - 1)]
+        for event in shown:
+            label = f"{event['when']} · {event['title']}"
+            while d.textlength(label, font=font(22, 700)) > size - 2 * (margin + pad) - 34 and len(label) > 8:
+                label = label[:-2].rstrip() + "…"
+            d.ellipse((margin + pad + 4, y + line / 2 - 6, margin + pad + 16, y + line / 2 + 6), fill=hex_color(event["color"]))
+            d.text((margin + pad + 28, y + line / 2), label, font=font(22, 700), fill=TEXT, anchor="lm")
+            y += line
+        if len(shown) < len(events):
+            d.text((margin + pad + 28, y + line / 2), f"и ещё {len(events) - len(shown)}", font=font(20, 700), fill=WEEK_TEXT, anchor="lm")
     return img
