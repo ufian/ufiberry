@@ -25,6 +25,8 @@ ROWS = int(os.environ.get("CALENDAR_ROWS", "4"))  # недель в сетке; 
 PARENT = os.environ.get("CALENDAR_PARENT", "misha")
 # В будни, когда вечером дети с PARENT, считаем время до выезда за ними.
 PICKUP = os.environ.get("PICKUP_TIME", "17:10")
+PICKUP_SHOW = int(os.environ.get("PICKUP_SHOW_MIN", "120")) * 60  # за сколько секунд до выезда появляется отсчёт
+PICKUP_BLINK = int(os.environ.get("PICKUP_BLINK_MIN", "5")) * 60  # за сколько секунд начинает мигать
 
 MONTHS = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
 SHORT = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
@@ -210,26 +212,13 @@ def draw(size, data):
             cx = x0 + width / 2 + (i - (len(colors) - 1) / 2) * 11
             d.ellipse((cx - 4, y0 + cell_h - 13, cx + 4, y0 + cell_h - 5), fill=hex_color(color), outline=BACKGROUND)
 
-    # Повестка: приподнятая карточка с плашкой выезда за детьми (по будням) и ближайшими событиями.
-    moment = now()
-    left_s = pickup_left(data, moment)
-    events = upcoming(data, moment.date())
-    if left_s or events:
+    # Повестка: приподнятая карточка с ближайшими событиями (отсчёт до выезда рисует screen.py крупно по центру).
+    events = upcoming(data, now().date())
+    if events:
         pad, line = 8, 28
         top = grid_top + rows * pitch + 2
         d.rounded_rectangle((margin, top, size - margin - 1, size - margin - 1), radius=RADIUS, fill=SURFACE)
         y = top + pad
-        if left_s:
-            # Чем ближе выезд, тем тревожнее цвет плашки.
-            fill, ink = (ALERT, TODAY) if left_s <= 20 * 60 else (WARN, WARN_INK) if left_s <= 60 * 60 else (CALM, CALM_INK)
-            remaining = f"{left_s // 3600} ч {left_s % 3600 // 60:02d} мин" if left_s >= 3600 else "%02d:%02d" % divmod(left_s, 60)
-            text = f"В {PICKUP} за детьми · {remaining}"
-            d.rounded_rectangle((margin + pad, y, size - margin - pad - 1, y + 36), radius=12, fill=fill)
-            chosen = font(22)
-            while d.textlength(text, font=chosen) > size - 2 * (margin + pad) - 20 and chosen.size > 12:
-                chosen = font(chosen.size - 1)
-            d.text((size / 2, y + 18), text, font=chosen, fill=ink, anchor="mm")
-            y += 44
         capacity = max(0, (size - margin - pad - y) // line)
         shown = events[:capacity] if len(events) <= capacity else events[:max(0, capacity - 1)]
         for event in shown:

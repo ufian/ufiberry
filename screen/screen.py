@@ -21,6 +21,10 @@ CLIMATE = os.environ.get("CLIMATE_SENSOR", "0xa4c138563ed6a848")
 LUX_MIN, LEVEL_MIN = 30, 25
 LUX_MAX, LEVEL_MAX = 350, 85
 LEVEL_STEP = 4  # не больше стольких % за секунду, чтобы яркость менялась плавно
+# Приход днём после долгого перерыва включает подсветку, как при освещённости BOOST_LUX, пока человек не уйдёт.
+BOOST_LUX = int(os.environ.get("BOOST_LUX", "500"))
+BOOST_AFTER = int(os.environ.get("BOOST_AFTER_HOURS", "3")) * 3600
+BOOST_FROM, BOOST_TO = int(os.environ.get("BOOST_FROM", "7")), int(os.environ.get("BOOST_TO", "21"))
 # Временная ручная яркость: число в этом файле заменяет яркость по освещённости.
 OVERRIDE = os.environ.get("OVERRIDE_FILE", "/tmp/brightness")
 PERIOD = 0.5  # кадр нужно повторять, иначе панель возвращается к заставке
@@ -36,7 +40,7 @@ FONTS = next((d for d in ("/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts
 BAR = 64  # высота верхней полосы состояния
 
 state = {"name": IEEE, "data": {}, "climate_name": CLIMATE, "climate": {}, "ws": False, "bridge": True, "since": None,
-         "start": None, "left": None, "updated": None}
+         "start": None, "left": None, "updated": None, "absent_since": None, "boost": False}
 lock = threading.Lock()
 
 
@@ -60,6 +64,7 @@ def on_message(_ws, raw):
             state["data"].update(payload)
             state["updated"] = time.monotonic()
             track(new, state["updated"])
+            watch_arrival(payload.get("occupancy"), state["updated"])
         elif topic == state["climate_name"] and isinstance(payload, dict):
             state["climate"].update(payload)
 
@@ -73,6 +78,17 @@ def track(presence, now):
         state["left"] = None
     elif presence is not None and state["start"] is not None and state["left"] is None:
         state["left"] = now
+
+
+def watch_arrival(occupied, now):
+    """Приход после долгого перерыва в дневные часы включает усиленную подсветку. Вызывается под lock."""
+    if occupied is False and state["absent_since"] is None:
+        state["absent_since"] = now
+    elif occupied is True:
+        away = state["absent_since"]
+        if away is not None and now - away >= BOOST_AFTER and BOOST_FROM <= time.localtime().tm_hour < BOOST_TO:
+            state["boost"] = True
+        state["absent_since"] = None
 
 
 def countdown(seconds):
@@ -96,12 +112,21 @@ def illuminance():
         return state["data"].get("illuminance")
 
 
+def effective_lux():
+    """Освещённость для яркости: BOOST_LUX после прихода, пока человек не уйдёт на RESET_AFTER секунд, иначе настоящая."""
+    with lock:
+        gone = state["absent_since"]
+        if state["boost"] and gone is not None and time.monotonic() - gone >= RESET_AFTER:
+            state["boost"] = False
+        return BOOST_LUX if state["boost"] else state["data"].get("illuminance")
+
+
 def wanted_level():
     try:
         with open(OVERRIDE) as f:
             return min(max(int(f.read()), 1), 100)
     except (OSError, ValueError):
-        return target_level(illuminance())
+        return target_level(effective_lux())
 
 
 def listen():
@@ -187,8 +212,12 @@ def render(w, h, level=None):
     if level is not None:
         d.text((area * 0.72, mid), f"Яркость {level}%", font=big, fill=white, anchor="mm")
 
-    # В области таймера только отсчёт по датчику и показания; выезд за детьми и события живут в квадрате календаря.
+    # За два часа до выезда за детьми остаток экрана делится пополам: слева таймер присутствия, справа отсчёт до выезда.
+    left_s = calendar_view.pickup_left(calendar_view.current(), calendar_view.now())
+    pickup = bool(left_s and left_s <= calendar_view.PICKUP_SHOW)
     read_h = 60
+    half = area // 2
+    own = half if pickup else area  # ширина части, где стоит таймер присутствия
     zone = h - read_h - BAR
     note = None
     if online and since and not presence:
@@ -196,9 +225,9 @@ def render(w, h, level=None):
     if presence is not None and online:
         size = min(size, int((zone - (64 if note else 36)) / 0.73))
     center = BAR + (zone - (40 if note else 0)) / 2
-    d.text((area / 2, center), title, font=fitted(d, title, area - 2 * mx, size), fill=white, anchor="mm")
+    d.text((own / 2, center), title, font=fitted(d, title, own - 2 * mx, size), fill=white, anchor="mm")
     if note:
-        d.text((area / 2, h - read_h - 20), note, font=font(32), fill=soft, anchor="mm")
+        d.text((own / 2, h - read_h - 20), note, font=fitted(d, note, own - 2 * mx, 32, False), fill=soft, anchor="mm")
 
     cells = [("Температура", climate.get("temperature"), "°C"),
              ("Влажность", climate.get("humidity"), "%"),
@@ -213,6 +242,20 @@ def render(w, h, level=None):
         x, y = cw * (i + 0.5) - total / 2, h - read_h / 2
         d.text((x, y), label, font=label_font, fill=soft, anchor="lm")
         d.text((x + d.textlength(label, font=label_font) + gap, y), text, font=value_font, fill=white, anchor="lm")
+
+    if pickup:
+        fill, ink = ((calendar_view.ALERT, white) if left_s <= 20 * 60 else (calendar_view.WARN, calendar_view.WARN_INK)
+                     if left_s <= 60 * 60 else (calendar_view.CALM, calendar_view.CALM_INK))
+        # В последние минуты панель мерцает раз в секунду (полсекунды цвета инвертированы), но только когда человек на месте.
+        if presence and left_s <= calendar_view.PICKUP_BLINK and int(time.time() * 2) % 2 == 0:
+            fill, ink = ink, fill
+        left, top, right, bottom = half + 8, BAR + 8, area - 8, h - read_h - 8
+        d.rounded_rectangle((left, top, right, bottom), radius=28, fill=fill)
+        remaining = "%d:%02d:%02d" % (left_s // 3600, left_s % 3600 // 60, left_s % 60) if left_s >= 3600 else "%02d:%02d" % divmod(left_s, 60)
+        middle = (left + right) / 2
+        d.text((middle, top + 40), f"Выезд за детьми в {calendar_view.PICKUP}", font=fitted(d, "Выезд за детьми в 00:00", right - left - 40, 34),
+               fill=ink, anchor="mm")
+        d.text((middle, (top + bottom) / 2 + 22), remaining, font=fitted(d, remaining, right - left - 40, 190), fill=ink, anchor="mm")
 
     img.paste(calendar_view.draw(h, calendar_view.current()), (area, 0))
     return img
@@ -233,13 +276,13 @@ def main():
             if screen is None:
                 screen = trofeo.Screen()
                 level, shown = wanted_level(), None
-                print(f"экран подключён, яркость {level}% при {illuminance()} лк", flush=True)
+                print(f"экран подключён, яркость {level}% при {effective_lux()} лк", flush=True)
             if time.monotonic() - ramped >= 1:
                 ramped = time.monotonic()
                 wanted = wanted_level()
                 new = next_level(level, wanted)
                 if new != level and new == wanted:
-                    print(f"яркость {new}% при {illuminance()} лк", flush=True)
+                    print(f"яркость {new}% при {effective_lux()} лк", flush=True)
                 level = new
             img = dimmed(render(trofeo.WIDTH, trofeo.HEIGHT, level), level)
             pixels = img.tobytes()

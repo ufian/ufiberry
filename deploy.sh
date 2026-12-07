@@ -34,7 +34,7 @@ in_image() {
 }
 
 run_tests() {
-    for t in bright usb calendar; do in_image "$DIR/tests/$t.py"; done
+    for t in bright usb calendar boost; do in_image "$DIR/tests/$t.py"; done
     # check.py пишет кадры в PNG на stdout, нам нужен только его код возврата.
     in_image "$DIR/tests/check.py" > /dev/null
 }

@@ -110,31 +110,65 @@ with tempfile.TemporaryDirectory() as tmp:
     except OSError:
         pass
 server.shutdown()
-# Весь кадр: таймер слева ничем не дополнен, а выезд и события лежат в карточке внизу квадрата с календарём.
+# Весь кадр: таймер слева, события в карточке календаря и крупная панель выезда в последние два часа.
 s.state["ws"] = True
 cv.feed["data"] = data
-X = 1458  # левый край квадрата
-BAR_Y, LINE1_NO_BAR, LINE1_WITH_BAR, DOT_X, EVENT = 336, 332, 376, X + 21, cv.hex_color("#7845a6")
-for moment, fill in ((wed(15, 35), cv.CALM), (wed(16, 40), cv.WARN), (wed(16, 55), cv.ALERT)):
-    cv.now = lambda moment=moment: moment
-    frame = s.render(1920, 462)
-    assert frame.size == (1920, 462) and frame.getpixel((X + 2, 200)) == cv.BACKGROUND and frame.getpixel((1000, 200)) != cv.BACKGROUND
-    assert frame.getpixel((X + 30, BAR_Y)) == fill, ("плашка выезда", moment, frame.getpixel((X + 30, BAR_Y)))
-    assert frame.getpixel((DOT_X, LINE1_WITH_BAR)) == EVENT, "первое событие под плашкой"
-    assert frame.getpixel((200, 320)) == (40, 60, 90) and frame.getpixel((36, 376)) == (40, 60, 90), "в области таймера ничего лишнего"
-cv.now = lambda: wed(15, 35, day=5)
-frame = s.render(1920, 462)
-assert frame.getpixel((DOT_X, LINE1_NO_BAR)) == EVENT, "в выходной события выше, плашки нет"
-assert frame.getpixel((X + 30, BAR_Y)) == cv.SURFACE
-cv.feed["data"] = dict(data, upcoming_events=[])
-cv.now = lambda: wed(15, 35, day=5)
-assert s.render(1920, 462).getpixel((DOT_X, LINE1_NO_BAR)) == cv.BACKGROUND, "без плашки и событий карточки нет"
+X, EVENT, TIMER_BG = 1458, cv.hex_color("#7845a6"), (40, 60, 90)
+PANEL, OUTSIDE = (800, 120), (300, 120)  # точка внутри панели справа и точка в левой половине
+def frame_at(moment, phase=1.0):
+    cv.now = lambda: moment
+    s.time.time = lambda: phase
+    return s.render(1920, 462)
+# События лежат строками карточки и не зависят от времени выезда.
+frame = frame_at(wed(14, 0))
+assert frame.getpixel((X + 21, 332)) == EVENT and frame.getpixel((X + 21, 360)) == cv.hex_color("#0b8043"), "события в карточке"
+assert frame.getpixel((200, 320)) == TIMER_BG and frame.getpixel((36, 376)) == TIMER_BG, "в области таймера ничего лишнего"
+# Панель выезда: до двух часов её нет, потом цвет по близости выезда (спокойный, жёлтый, красный).
+assert frame_at(wed(14, 0)).getpixel(PANEL) == TIMER_BG, "раньше чем за два часа панели нет"
+assert frame_at(wed(15, 9, 59)).getpixel(PANEL) == TIMER_BG
+for moment, fill in ((wed(15, 10), cv.CALM), (wed(15, 35), cv.CALM), (wed(16, 40), cv.WARN), (wed(16, 55), cv.ALERT)):
+    frame = frame_at(moment)
+    assert frame.getpixel(PANEL) == fill, ("панель выезда", moment, frame.getpixel(PANEL))
+    assert frame.getpixel(OUTSIDE) == TIMER_BG, "панель только по центру, остальное не тронуто"
+assert frame_at(wed(15, 35, day=5)).getpixel(PANEL) == TIMER_BG, "в выходной панели нет"
+assert frame_at(wed(17, 10)).getpixel(PANEL) == TIMER_BG, "после выезда панель исчезает"
+# Раскладка: остаток экрана пополам, панель выезда в правой половине, таймер по датчику в левой.
+frame = frame_at(wed(15, 35))
+xs = [x for x in range(0, X) if frame.getpixel((x, 150)) == cv.CALM]
+assert abs(min(xs) - (X // 2 + 8)) <= 2 and abs(max(xs) - (X - 8)) <= 2, ("панель занимает правую половину", min(xs), max(xs))
+left_half = {frame.getpixel((x, y)) for x in range(40, X // 2 - 40, 6) for y in range(150, 320, 6)}
+assert len(left_half) > 1 and cv.CALM not in left_half, "слева таймер по датчику без панели"
+assert frame.getpixel((X // 2 - 4, 150)) == TIMER_BG and frame.getpixel((X // 2 + 4, 150)) == TIMER_BG, "между частями зазор"
+# Без панели таймер по датчику занимает всю ширину, а с панелью стоит в левой половине.
+def white_span(frame):
+    cols = [x for x in range(0, X) if any(frame.getpixel((x, y)) == (255, 255, 255) for y in range(150, 330, 5))]
+    return min(cols), max(cols)
+alone, shared = white_span(frame_at(wed(14, 0))), white_span(frame)
+assert alone[1] > X // 2 and shared[1] < X // 2, ("таймер по датчику", alone, shared)
+# Мерцание: в последние 5 минут раз в секунду (полсекунды цвета инвертированы), только когда человек на месте.
+def sensor(present):
+    s.on_message(None, json.dumps({"topic": s.IEEE, "payload": {"occupancy": present}}))
+sensor(True)
+for moment, phase, expected, why in ((wed(17, 5, 0), 0.0, cv.TODAY, "мерцает с начала последних пяти минут"),
+                                     (wed(17, 5, 0), 0.5, cv.ALERT, "вторая половина секунды без инверсии"),
+                                     (wed(17, 5, 1), 1.0, cv.TODAY, "и в следующую секунду"),
+                                     (wed(17, 7, 13), 8.0, cv.TODAY, "мерцает всё время, а не раз в минуту"),
+                                     (wed(17, 9, 59), 0.0, cv.TODAY, "и на последней секунде"),
+                                     (wed(17, 4, 59), 0.0, cv.ALERT, "раньше чем за 5 минут не мерцает")):
+    assert frame_at(moment, phase).getpixel(PANEL) == expected, (why, moment, phase)
+s.time.monotonic = lambda: 1000.0
+sensor(False)
+assert frame_at(wed(17, 5, 0), 0.0).getpixel(PANEL) == cv.TODAY, "короткая пауза датчика (до 25 с) мерцание не прерывает"
+s.time.monotonic = lambda: 1030.0  # человек ушёл дольше паузы HOLD
+assert frame_at(wed(17, 5, 0), 0.0).getpixel(PANEL) == cv.ALERT, "без присутствия не мерцает"
+sensor(True)
 # Если событий больше, чем строк, последняя строка сворачивает остаток.
 many = [{"start": "2026-12-0%d" % i, "end": "2026-12-0%d" % i, "title": "Событие %d" % i, "color": "#0b8043"} for i in range(3, 9)]
 cv.feed["data"] = dict(data, upcoming_events=many)
-cv.now = lambda: wed(15, 35)
-frame = s.render(1920, 462)
+frame = frame_at(wed(14, 0))
 green = cv.hex_color("#0b8043")
-assert frame.getpixel((DOT_X, 376)) == green and frame.getpixel((DOT_X, 404)) == green, "две строки событий"
-assert frame.getpixel((DOT_X, 432)) == cv.SURFACE, "третья строка занята сообщением «и ещё», а не событием"
+assert all(frame.getpixel((X + 21, y)) == green for y in (332, 360, 388)), "три строки событий"
+assert frame.getpixel((X + 21, 416)) == cv.SURFACE, "четвёртая строка занята сообщением «и ещё», а не событием"
+cv.feed["data"] = dict(data, upcoming_events=[])
+assert frame_at(wed(14, 0)).getpixel((X + 21, 332)) == cv.BACKGROUND, "без событий карточки нет"
 print("календарь: проверки пройдены")
