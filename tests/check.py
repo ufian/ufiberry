@@ -30,7 +30,7 @@ send(True); clock[0] += 1; send(False); clock[0] += 24; assert bg() == RED, "п�
 ON, OFF, WHITE = (0, 180, 75), (215, 35, 35), (255, 255, 255)
 for p, c in ((True, ON), (False, OFF)):
     send(p); f = s.render(1920, 462)
-    assert f.getpixel((2, 0)) == f.getpixel((1917, 62)) == c, "полоса"
+    assert f.getpixel((2, 0)) == f.getpixel((1455, 62)) == c, "полоса"
     assert f.getpixel((2, 63)) == WHITE and f.getpixel((2, 64)) != c, "высота 64"
 clock[0] += 1234; frames[-1] = s.render(1920, 462)
 # Отсчёт до сброса на чёрном фоне: перехватываем крупную надпись.

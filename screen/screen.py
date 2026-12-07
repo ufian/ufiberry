@@ -10,6 +10,7 @@ import time
 import websocket
 from PIL import Image, ImageDraw, ImageFont
 
+import calendar_view
 import trofeo
 
 URL = os.environ.get("Z2M_URL", "ws://192.168.1.99:8080/api")
@@ -29,7 +30,9 @@ LIMIT = int(os.environ.get("LIMIT_MINUTES", "58")) * 60
 RESET_AFTER = int(os.environ.get("RESET_AFTER", "60"))
 # Датчик иногда теряет неподвижного человека: паузы короче этой не меняют фон.
 HOLD = int(os.environ.get("HOLD", "25"))
-FONTS = "/usr/share/fonts/truetype/dejavu/"
+# Debian кладёт DejaVu в truetype/dejavu, Alpine в dejavu.
+FONTS = next((d for d in ("/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/dejavu/") if os.path.isdir(d)),
+             "/usr/share/fonts/truetype/dejavu/")
 BAR = 64  # высота верхней полосы состояния
 
 state = {"name": IEEE, "data": {}, "climate_name": CLIMATE, "climate": {}, "ws": False, "bridge": True, "since": None,
@@ -145,7 +148,8 @@ def render(w, h, level=None):
     # Короткую паузу показываем только в углу, а экран считает, что человек на месте.
     held = raw is False and left is not None and now - left < HOLD
     presence = True if held else raw
-    size, resetting = 200, False
+    area = w - h  # справа квадрат с календарём на всю высоту, остальное занимает таймер
+    size, resetting = 190, False
     if not online:
         bg, title = (70, 70, 70), "НЕТ СВЯЗИ"
     elif presence is None:
@@ -153,17 +157,17 @@ def render(w, h, level=None):
     elif presence:
         remaining = LIMIT - int(now - start)
         bg = (170, 25, 25) if remaining < 0 else (20, 130, 60)
-        title, size = countdown(remaining), 320
+        title, size = countdown(remaining), 300
     else:
         bg, title = (0, 0, 0), "НИКОГО"
         if start is not None and left is not None and now - left < RESET_AFTER:
             # Сколько осталось до того, как отсчёт начнётся заново.
-            title, size = countdown(math.ceil(RESET_AFTER - (now - left))), 320
+            title, size = countdown(math.ceil(RESET_AFTER - (now - left))), 300
             resetting = True
 
     img = Image.new("RGB", (w, h), bg)
     d = ImageDraw.Draw(img)
-    mx, side = 32, 420  # боковые колонки с показаниями, между ними крупная надпись
+    mx = 32
     white, soft = (255, 255, 255), (200, 210, 215)
 
     # Верхняя полоса: что говорит датчик прямо сейчас.
@@ -173,35 +177,39 @@ def render(w, h, level=None):
         count = f"{int(now - updated)} с"
         if raw and data.get("target_distance") is not None:
             distance = f"{data['target_distance']} м"
-    d.rectangle((0, 0, w - 1, BAR - 1), fill=color)
+    d.rectangle((0, 0, area - 1, BAR - 1), fill=color)
     # Белая черта отделяет полосу от фона близкого цвета.
-    d.line((0, BAR - 1, w - 1, BAR - 1), fill=white, width=1)
+    d.line((0, BAR - 1, area - 1, BAR - 1), fill=white, width=1)
     big, mid = font(40, True), BAR // 2
     d.text((mx, mid), count, font=big, fill=white, anchor="lm")
-    d.text((w / 2, mid), distance, font=big, fill=white, anchor="mm")
-    d.text((w - mx, mid), time.strftime("%H:%M:%S"), font=big, fill=white, anchor="rm")
+    d.text((area / 2, mid), distance, font=big, fill=white, anchor="mm")
+    d.text((area - mx, mid), time.strftime("%H:%M:%S"), font=big, fill=white, anchor="rm")
     if level is not None:
-        d.text((w * 0.75, mid), f"Яркость {level}%", font=big, fill=white, anchor="mm")
+        d.text((area * 0.72, mid), f"Яркость {level}%", font=big, fill=white, anchor="mm")
 
+    # Показания в нижней полосе, таймер над ними.
+    strip = 108
     note = None
     if online and since and not presence:
         note = "до сброса таймера" if resetting else "с " + time.strftime("%H:%M:%S", time.localtime(since))
-    center = BAR + (h - BAR) / 2
-    d.text((w / 2, center - 30 if note else center), title,
-           font=fitted(d, title, w - 2 * side, size), fill=white, anchor="mm")
+    center = BAR + (h - strip - BAR) / 2
+    d.text((area / 2, center - 15 if note else center), title,
+           font=fitted(d, title, area - 2 * mx, size), fill=white, anchor="mm")
     if note:
-        d.text((w / 2, h - 34), note, font=font(40), fill=soft, anchor="mm")
+        d.text((area / 2, h - strip - 20), note, font=font(32), fill=soft, anchor="mm")
 
     cells = [("Температура", climate.get("temperature"), "°C"),
-             ("Освещённость", data.get("illuminance"), "лк"),
              ("Влажность", climate.get("humidity"), "%"),
+             ("Освещённость", data.get("illuminance"), "лк"),
              ("Сигнал", data.get("linkquality"), "")]
+    cw = area / len(cells)
     for i, (label, value, unit) in enumerate(cells):
-        x = side / 2 if i % 2 == 0 else w - side / 2
-        y = BAR + 55 + (i // 2) * 190
+        x = cw * (i + 0.5)
         text = "—" if value is None or not online else f"{value} {unit}".strip()
-        d.text((x, y), label, font=font(36), fill=soft, anchor="mm")
-        d.text((x, y + 75), text, font=fitted(d, text, side - 40, 80), fill=white, anchor="mm")
+        d.text((x, h - strip + 26), label, font=fitted(d, label, cw - 20, 30, False), fill=soft, anchor="mm")
+        d.text((x, h - strip + 72), text, font=fitted(d, text, cw - 20, 56), fill=white, anchor="mm")
+
+    img.paste(calendar_view.draw(h, calendar_view.current(), font), (area, 0))
     return img
 
 
@@ -210,6 +218,7 @@ def main():
     # Выходим только между кадрами, чтобы экран не остался посреди передачи.
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=calendar_view.poll, args=(stop,), daemon=True).start()
     print(f"screen {trofeo.WIDTH}x{trofeo.HEIGHT} -> {URL}", flush=True)
 
     stop.wait(2)
