@@ -6,7 +6,7 @@ import screen as s
 
 
 def sample(today="2026-12-02"):
-    """Шесть недель с понедельника; у второго ребёнка передача 3 декабря, событие 7-8 декабря."""
+    """Шесть недель с понедельника; неделя у p1, потом у p2. У второго ребёнка передача 3 декабря, событие 7-8 декабря."""
     first = datetime.date.fromisoformat(today)
     first -= datetime.timedelta(days=first.weekday())
     days = []
@@ -20,32 +20,67 @@ def sample(today="2026-12-02"):
                      "events": ["#7845a6"] if day.isoformat() in ("2026-12-07", "2026-12-08") else []})
     return {"today": today, "timezone": "America/Los_Angeles", "weeks": 6, "handover_confirmed": True,
             "parents": {"p1": "Мама", "p2": "Папа"}, "children": {"c1": "Аня", "c2": "Боря"},
-            "parent_colors": {"p1": "#039be5", "p2": "#b39ddb"}, "days": days}
+            "parent_colors": {"p1": "#039be5", "p2": "#b39ddb"}, "days": days,
+            "upcoming_events": [{"start": "2026-12-07", "end": "2026-12-08", "title": "Утренник", "color": "#7845a6"},
+                                {"start": "2026-12-18", "end": "2027-01-09", "title": "Каникулы", "color": "#0b8043"}]}
 
 
 def cell(row, column, dx=50, dy=50):
-    """Точка внутри ячейки: справа от номера дня и ниже него."""
+    """Точка внутри ячейки календаря."""
     pitch = (462 - 4 - 32 - 20 - 6) // 6
     return 30 + column * 61 + dx, 56 + row * pitch + dy
 
 
+D = datetime.date
+cv.PARENT = "p1"
 data = sample()
-img = cv.draw(462, data, s.font)
+img = cv.draw(462, data)
 assert img.size == (462, 462)
-P1, P2 = cv.hex_color("#039be5"), cv.hex_color("#b39ddb")
-# Сегодня (среда первой недели) уже в первой неделе, поэтому приглушены только дни до неё.
-assert img.getpixel(cell(0, 0)) == cv.dim(P1), "прошедший день приглушён"
-assert img.getpixel(cell(0, 4)) == P1, "будущий день своего родителя"
-assert img.getpixel(cell(1, 4)) == P2, "вторая неделя у другого родителя"
-# 3 декабря: у ребят разные хозяева, поэтому две полосы по высоте.
-assert img.getpixel(cell(0, 3, 36, 12)) == P1 and img.getpixel(cell(0, 3, 36, 50)) == P2, "полосы детей"
-assert img.getpixel(cell(0, 3, 5, 50)) == P1, "левая половина второй полосы"
-# Передача в понедельник второй недели: левая половина прежний родитель, правая новый.
-assert img.getpixel(cell(1, 0, 5, 50)) == P1 and img.getpixel(cell(1, 0, 50, 50)) == P2, "половины передачи"
-# Событие рисуется рамкой своего цвета, сегодня белой.
-assert img.getpixel(cell(1, 0, 1, 30)) == cv.hex_color("#7845a6") or img.getpixel(cell(1, 0, 2, 30)) == cv.hex_color("#7845a6")
-assert img.getpixel(cell(0, 2, 1, 30)) == cv.TODAY, "рамка сегодняшнего дня"
-assert cv.draw(462, None, s.font).getpixel((2, 2)) == cv.BACKGROUND
+MINE, OTHER = cv.soft(cv.hex_color("#039be5")), cv.EMPTY
+# Цветом показаны только дни p1; дни другого родителя нейтральные, подписей и таблеток нет.
+assert img.getpixel(cell(0, 0)) == cv.fade(MINE), "прошедший день приглушён"
+assert img.getpixel(cell(0, 4)) == MINE, "будущий день p1"
+assert img.getpixel(cell(1, 4)) == OTHER, "день другого родителя без цвета"
+assert img.getpixel((440, 20)) == cv.BACKGROUND, "в заголовке нет подписей родителей"
+# 3 декабря: у детей разные хозяева, поэтому две полосы; у второго ребёнка с 3-го числа цвет пропадает.
+assert img.getpixel(cell(0, 3, 36, 12)) == MINE and img.getpixel(cell(0, 3, 36, 50)) == OTHER, "полосы детей"
+assert img.getpixel(cell(0, 3, 2, 45)) == MINE, "левая половина второй полосы"
+# Передача в понедельник второй недели: левая половина прежний цвет, правая нейтральная.
+assert img.getpixel(cell(1, 0, 5, 40)) == MINE and img.getpixel(cell(1, 0, 50, 33)) == OTHER, "половины передачи"
+# Событие рисуется рамкой своего цвета, сегодня белой; углы скруглены, снизу тень.
+assert img.getpixel(cell(1, 0, 1, 31)) == cv.hex_color("#7845a6"), "рамка события"
+assert img.getpixel(cell(0, 2, 1, 31)) == cv.TODAY, "рамка сегодняшнего дня"
+assert img.getpixel(cell(1, 4, 0, 0)) == cv.BACKGROUND, "скруглённый угол"
+assert img.getpixel(cell(1, 4, 50, 61)) != img.getpixel(cell(1, 4, 50, 40)), "тень снизу"
+# Число крупное и по центру клетки: рамка пикселей, отличающихся от заливки, посередине и не ниже 18 px.
+x0, y0 = cell(0, 4, 0, 0)
+inner = img.crop((x0 + 3, y0 + 3, x0 + 55, y0 + 59))
+pixels = inner.load()
+marked = [(x, y) for x in range(inner.width) for y in range(inner.height) if pixels[x, y] != MINE]
+left, right = min(x for x, _ in marked) + 3, max(x for x, _ in marked) + 3
+top, bottom = min(y for _, y in marked) + 3, max(y for _, y in marked) + 3
+assert bottom - top + 1 >= 18, ("высота числа", top, bottom)
+assert abs((left + right) / 2 - 28) <= 3 and abs((top + bottom) / 2 - 30) <= 3, ("центр числа", left, right, top, bottom)
+assert cv.draw(462, None).getpixel((2, 2)) == cv.BACKGROUND
+
+# Отсчёт до выезда: только будни и только когда вечером дети с p1.
+wed = lambda h, m, sec=0, day=2: datetime.datetime(2026, 12, day, h, m, sec)
+assert cv.pickup_left(data, wed(15, 35)) == 5700
+assert cv.pickup_left(data, wed(17, 9, 30)) == 30 and cv.pickup_left(data, wed(17, 10)) is None and cv.pickup_left(data, wed(18, 0)) is None
+assert cv.pickup_left(data, wed(15, 0, day=5)) is None, "суббота"
+assert cv.pickup_left(data, wed(15, 0, day=9)) is None, "дети вечером не с p1"
+assert cv.pickup_left(None, wed(15, 0)) is None
+cv.PICKUP = "16:00"
+assert cv.pickup_left(data, wed(15, 0)) == 3600
+cv.PICKUP = "17:10"
+# Ближайшие события и подписи дат.
+assert [(e["when"], e["title"]) for e in cv.upcoming(data, D(2026, 12, 2))] == [("7–8 дек", "Утренник"), ("18 дек – 9 янв", "Каникулы")]
+assert cv.when(D(2026, 12, 3), D(2026, 12, 3), D(2026, 12, 2)) == "завтра"
+assert cv.when(D(2026, 12, 2), D(2026, 12, 2), D(2026, 12, 2)) == "сегодня"
+assert cv.when(D(2026, 12, 1), D(2026, 12, 5), D(2026, 12, 2)) == "до 5 дек"
+assert cv.when(D(2026, 12, 9), D(2026, 12, 9), D(2026, 12, 2)) == "9 дек"
+assert [e["title"] for e in cv.upcoming(data, D(2026, 12, 9))] == ["Каникулы"], "прошедшее событие скрыто"
+assert cv.upcoming(None, D(2026, 12, 2)) == []
 
 # Запрос идёт с токеном из файла, без токена сервер отвечает 401.
 seen = []
@@ -76,8 +111,31 @@ with tempfile.TemporaryDirectory() as tmp:
     except OSError:
         pass
 server.shutdown()
-# Весь кадр: таймер слева, календарь справа на всю высоту.
+# Весь кадр: таймер слева ничем не дополнен, а выезд и события лежат в подвале квадрата с календарём.
 s.state["ws"] = True
+cv.feed["data"] = data
+BAR_Y, LINE1_NO_BAR, LINE1_WITH_BAR, EVENT = 343, 339, 383, cv.hex_color("#7845a6")
+for moment, fill in ((wed(15, 35), (236, 228, 250)), (wed(16, 40), (255, 200, 90)), (wed(16, 55), (215, 35, 35))):
+    cv.now = lambda moment=moment: moment
+    frame = s.render(1920, 462)
+    assert frame.size == (1920, 462) and frame.getpixel((1460, 200)) == cv.BACKGROUND and frame.getpixel((1000, 200)) != cv.BACKGROUND
+    assert frame.getpixel((1458 + 20, BAR_Y)) == fill, ("плашка выезда", moment, frame.getpixel((1478, BAR_Y)))
+    assert frame.getpixel((1458 + 16, LINE1_WITH_BAR)) == EVENT, "первое событие под плашкой"
+    assert frame.getpixel((200, 320)) == (40, 60, 90) and frame.getpixel((36, 376)) == (40, 60, 90), "в области таймера ничего лишнего"
+cv.now = lambda: wed(15, 35, day=5)
 frame = s.render(1920, 462)
-assert frame.size == (1920, 462) and frame.getpixel((1460, 200)) == cv.BACKGROUND and frame.getpixel((1000, 200)) != cv.BACKGROUND
+assert frame.getpixel((1458 + 16, LINE1_NO_BAR)) == EVENT, "в выходной события выше, плашки нет"
+assert frame.getpixel((1458 + 20, BAR_Y)) != (236, 228, 250)
+cv.feed["data"] = dict(data, upcoming_events=[])
+cv.now = lambda: wed(15, 35)
+frame = s.render(1920, 462)
+assert frame.getpixel((1458 + 16, LINE1_WITH_BAR)) == cv.BACKGROUND, "без событий строк нет"
+# Если событий больше, чем строк, последняя строка сворачивает остаток.
+many = [{"start": "2026-12-0%d" % i, "end": "2026-12-0%d" % i, "title": "Событие %d" % i, "color": "#0b8043"} for i in range(3, 9)]
+cv.feed["data"] = dict(data, upcoming_events=many)
+cv.now = lambda: wed(15, 35)
+frame = s.render(1920, 462)
+green = cv.hex_color("#0b8043")
+assert frame.getpixel((1474, 383)) == green and frame.getpixel((1474, 413)) == green, "две строки событий"
+assert frame.getpixel((1474, 443)) == cv.BACKGROUND, "третья строка занята сообщением «и ещё», а не событием"
 print("календарь: проверки пройдены")

@@ -187,16 +187,18 @@ def render(w, h, level=None):
     if level is not None:
         d.text((area * 0.72, mid), f"Яркость {level}%", font=big, fill=white, anchor="mm")
 
-    # Показания в нижней полосе, таймер над ними.
-    strip = 108
+    # В области таймера только отсчёт по датчику и показания; выезд за детьми и события живут в квадрате календаря.
+    read_h = 60
+    zone = h - read_h - BAR
     note = None
     if online and since and not presence:
         note = "до сброса таймера" if resetting else "с " + time.strftime("%H:%M:%S", time.localtime(since))
-    center = BAR + (h - strip - BAR) / 2
-    d.text((area / 2, center - 15 if note else center), title,
-           font=fitted(d, title, area - 2 * mx, size), fill=white, anchor="mm")
+    if presence is not None and online:
+        size = min(size, int((zone - (64 if note else 36)) / 0.73))
+    center = BAR + (zone - (40 if note else 0)) / 2
+    d.text((area / 2, center), title, font=fitted(d, title, area - 2 * mx, size), fill=white, anchor="mm")
     if note:
-        d.text((area / 2, h - strip - 20), note, font=font(32), fill=soft, anchor="mm")
+        d.text((area / 2, h - read_h - 20), note, font=font(32), fill=soft, anchor="mm")
 
     cells = [("Температура", climate.get("temperature"), "°C"),
              ("Влажность", climate.get("humidity"), "%"),
@@ -204,12 +206,15 @@ def render(w, h, level=None):
              ("Сигнал", data.get("linkquality"), "")]
     cw = area / len(cells)
     for i, (label, value, unit) in enumerate(cells):
-        x = cw * (i + 0.5)
         text = "—" if value is None or not online else f"{value} {unit}".strip()
-        d.text((x, h - strip + 26), label, font=fitted(d, label, cw - 20, 30, False), fill=soft, anchor="mm")
-        d.text((x, h - strip + 72), text, font=fitted(d, text, cw - 20, 56), fill=white, anchor="mm")
+        label_font, value_font = font(24), fitted(d, text, cw * 0.45, 36)
+        gap = 10
+        total = d.textlength(label, font=label_font) + gap + d.textlength(text, font=value_font)
+        x, y = cw * (i + 0.5) - total / 2, h - read_h / 2
+        d.text((x, y), label, font=label_font, fill=soft, anchor="lm")
+        d.text((x + d.textlength(label, font=label_font) + gap, y), text, font=value_font, fill=white, anchor="lm")
 
-    img.paste(calendar_view.draw(h, calendar_view.current(), font), (area, 0))
+    img.paste(calendar_view.draw(h, calendar_view.current()), (area, 0))
     return img
 
 
