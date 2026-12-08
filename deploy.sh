@@ -34,7 +34,7 @@ in_image() {
 }
 
 run_tests() {
-    for t in bright usb calendar boost; do in_image "$DIR/tests/$t.py"; done
+    for t in bright usb calendar boost total; do in_image "$DIR/tests/$t.py"; done
     # check.py пишет кадры в PNG на stdout, нам нужен только его код возврата.
     in_image "$DIR/tests/check.py" > /dev/null
 }
@@ -49,10 +49,12 @@ deploy)
     # Экран USB (c 189), поэтому нужен /dev и правило для этих устройств.
     # Без файла токена docker создал бы вместо него папку, поэтому проверяем заранее.
     pi "test -f $REMOTE/calendar_token" || { echo "нет токена календаря: сначала ./deploy.sh calendar-token" >&2; exit 1; }
+    pi "mkdir -p $REMOTE/state"
     pi "docker stop $NAME >/dev/null 2>&1 || true; docker rm $NAME >/dev/null 2>&1 || true
         docker run -d --name $NAME --restart unless-stopped --memory 128m -v /dev:/dev \
             --device-cgroup-rule 'c 189:* rmw' -e TZ=$TZ_NAME -e CALENDAR_URL='$CALENDAR_URL' \
-            -v \"\$HOME/$REMOTE/calendar_token:/run/secrets/calendar_token:ro\" $IMAGE >/dev/null"
+            -v \"\$HOME/$REMOTE/calendar_token:/run/secrets/calendar_token:ro\" \\
+            -v \"\$HOME/$REMOTE/state:/state\" $IMAGE >/dev/null"
     echo "развёрнуто"
     ;;
 test)

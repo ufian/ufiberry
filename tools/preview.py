@@ -5,6 +5,7 @@ import screen as s
 
 s.state["ws"] = True
 s.on_message(None, json.dumps({"topic": s.IEEE, "payload": {"occupancy": True, "illuminance": 516, "target_distance": 0.6, "linkquality": 255}}))
+s.state["total"] = 3 * 3600 + 12 * 60  # суммарное присутствие за сутки
 s.on_message(None, json.dumps({"topic": s.CLIMATE, "payload": {"temperature": 22, "humidity": 45}}))
 first = datetime.date.today() - datetime.timedelta(days=datetime.date.today().weekday())
 today = first + datetime.timedelta(days=2)  # среда

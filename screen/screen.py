@@ -25,6 +25,11 @@ LEVEL_STEP = 4  # не больше стольких % за секунду, чт
 BOOST_LUX = int(os.environ.get("BOOST_LUX", "500"))
 BOOST_AFTER = int(os.environ.get("BOOST_AFTER_HOURS", "3")) * 3600
 BOOST_FROM, BOOST_TO = int(os.environ.get("BOOST_FROM", "7")), int(os.environ.get("BOOST_TO", "21"))
+# Сколько человек был на месте за сутки (сутки начинаются в 03:00); значение переживает перезапуск контейнера.
+DAY_START_HOUR = 3
+TOTAL_FILE = os.environ.get("TOTAL_FILE", "/state/total.json")
+# Датчик ещё какое-то время «видит» ушедшего человека: при каждом долгом (дольше HOLD) пропадании вычитаем эти секунды.
+PRESENCE_LAG = int(os.environ.get("PRESENCE_LAG_SECONDS", "30"))
 # Временная ручная яркость: число в этом файле заменяет яркость по освещённости.
 OVERRIDE = os.environ.get("OVERRIDE_FILE", "/tmp/brightness")
 PERIOD = 0.5  # кадр нужно повторять, иначе панель возвращается к заставке
@@ -40,7 +45,8 @@ FONTS = next((d for d in ("/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts
 BAR = 64  # высота верхней полосы состояния
 
 state = {"name": IEEE, "data": {}, "climate_name": CLIMATE, "climate": {}, "ws": False, "bridge": True, "since": None,
-         "start": None, "left": None, "updated": None, "absent_since": None, "boost": False}
+         "start": None, "left": None, "updated": None, "absent_since": None, "boost": False,
+         "total": 0.0, "total_day": None, "tick": None, "was_present": None}
 lock = threading.Lock()
 
 
@@ -89,6 +95,64 @@ def watch_arrival(occupied, now):
         if away is not None and now - away >= BOOST_AFTER and BOOST_FROM <= time.localtime().tm_hour < BOOST_TO:
             state["boost"] = True
         state["absent_since"] = None
+
+
+def day_key(moment=None):
+    """Дата суток, которые начинаются в 03:00: в 02:59 это ещё вчера."""
+    return time.strftime("%Y-%m-%d", time.localtime((time.time() if moment is None else moment) - DAY_START_HOUR * 3600))
+
+
+def present_now(now):
+    """Человек на месте с учётом коротких пропаданий датчика; вызывается под lock."""
+    raw = state["data"].get("occupancy")
+    if not (state["ws"] and state["bridge"]) or raw is None:
+        return False
+    return raw is True or (state["left"] is not None and now - state["left"] < HOLD)
+
+
+def update_total(now):
+    """Добавляет время с прошлого вызова к суммарному присутствию за сутки; вызывается каждый кадр."""
+    key = day_key()
+    with lock:
+        if state["total_day"] != key:
+            state["total_day"], state["total"] = key, 0.0
+        last, state["tick"] = state["tick"], now
+        present = present_now(now)
+        if last is not None and present:
+            state["total"] += min(now - last, 5)  # долгая пауза цикла не должна дать скачок
+        # Пропадание затянулось дольше HOLD: человек правда ушёл, а датчик ещё держал присутствие.
+        if state["was_present"] and not present and state["ws"] and state["bridge"] and state["data"].get("occupancy") is False:
+            state["total"] = max(0.0, state["total"] - PRESENCE_LAG)
+        state["was_present"] = present
+
+
+def total_label(seconds):
+    return f"Сегодня {int(seconds) // 3600}:{int(seconds) % 3600 // 60:02d}"
+
+
+def save_total():
+    with lock:
+        data = {"day": state["total_day"], "seconds": round(state["total"])}
+    try:
+        os.makedirs(os.path.dirname(TOTAL_FILE), exist_ok=True)
+        tmp = TOTAL_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, TOTAL_FILE)
+    except OSError as e:
+        print("счётчик присутствия не сохранён:", e, flush=True)
+
+
+def load_total():
+    """Восстанавливает счётчик после перезапуска, если файл за те же сутки."""
+    try:
+        with open(TOTAL_FILE) as f:
+            saved = json.load(f)
+        if saved.get("day") == day_key():
+            with lock:
+                state["total_day"], state["total"] = saved["day"], float(saved["seconds"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
 
 
 def countdown(seconds):
@@ -167,6 +231,7 @@ def render(w, h, level=None):
         since = state["since"]
         start, left = state["start"], state["left"]
         updated = state["updated"]
+        total = state["total"]
 
     now = time.monotonic()
     raw = data.get("occupancy")
@@ -208,6 +273,7 @@ def render(w, h, level=None):
     big, mid = font(40, True), BAR // 2
     d.text((mx, mid), count, font=big, fill=white, anchor="lm")
     d.text((area / 2, mid), distance, font=big, fill=white, anchor="mm")
+    d.text((area * 0.27, mid), total_label(total), font=big, fill=white, anchor="mm")
     d.text((area - mx, mid), time.strftime("%H:%M:%S"), font=big, fill=white, anchor="rm")
     if level is not None:
         d.text((area * 0.72, mid), f"Яркость {level}%", font=big, fill=white, anchor="mm")
@@ -270,8 +336,14 @@ def main():
     print(f"screen {trofeo.WIDTH}x{trofeo.HEIGHT} -> {URL}", flush=True)
 
     stop.wait(2)
+    load_total()
+    saved_at = time.monotonic()
     screen, level, ramped, shown, data = None, None, 0, None, None
     while not stop.is_set():
+        update_total(time.monotonic())
+        if time.monotonic() - saved_at >= 60:
+            saved_at = time.monotonic()
+            save_total()
         try:
             if screen is None:
                 screen = trofeo.Screen()
@@ -298,6 +370,7 @@ def main():
             stop.wait(5)
             continue
         stop.wait(PERIOD - time.time() % PERIOD)
+    save_total()
     if screen:
         screen.close()
 
